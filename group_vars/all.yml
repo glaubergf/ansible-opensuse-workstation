@@ -1,0 +1,5 @@
+# vars file for hosts (inventory) [server / server:vars]
+---
+ansible_user: mcnd2
+ansible_password: manchinha
+ansible_become_password: manchinha

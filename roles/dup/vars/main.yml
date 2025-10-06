@@ -1,0 +1,5 @@
+#SPDX-License-Identifier: MIT-0
+---
+# vars file for roles/dup
+leap_current: "15.6"
+leap_target: "16.0"

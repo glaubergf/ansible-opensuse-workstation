@@ -1,0 +1,185 @@
+---
+# tasks file for roles/dup
+# Upgrade do openSUSE Leap 15.6 → 16.0 usando zypper dup
+# Para os módulos recentes (community.general.zypper etc.) 
+# requer Python ≥3.7 instalado no host remoto.
+
+# Preparação para o zypper dup
+- name: Garantir que o sistema esteja atualizado antes do upgrade
+  community.general.zypper:
+    name: "*"
+    state: latest
+    update_cache: yes
+  tags: dup
+
+# Backup dos repositórios atuais
+- name: Backup dos repositórios atuais
+  ansible.builtin.copy:
+    src: "/etc/zypp/repos.d/"
+    dest: "/root/backup/repos-{{ leap_current }}/"
+    remote_src: yes
+  tags: dup
+
+# Localizar e desabilitar repositórios de terceiros
+- name: Localizar todos os repositórios no sistema
+  ansible.builtin.command: "zypper lr -u"
+  register: all_repos
+  changed_when: false
+  tags: dup
+
+- name: Inicializar lista de repositórios de terceiros
+  ansible.builtin.set_fact:
+    third_party_repos: []
+  changed_when: false
+  tags: dup
+
+- name: Montar lista de repositórios de terceiros (id, name, url)
+  ansible.builtin.set_fact:
+    third_party_repos: >-
+      {{ third_party_repos + [ {
+           'id': (parts[0] | default('')) | trim,
+           'name': (parts[2] | default('')) | trim,
+           'url': (parts[-1] | default('')) | trim
+         } ] }}
+  vars:
+    # Substitui múltiplos espaços por '|', facilita split
+    line_clean: "{{ item | regex_replace('\\s*\\|\\s*', '|') }}"
+    parts: "{{ line_clean.split('|') }}"
+  loop: >-
+    {{
+      all_repos.stdout_lines
+      | select('search','http')
+      | reject('search','/distribution/')
+      | reject('search','/update/')
+      | list
+    }}
+  when: parts | length >= 3
+  changed_when: false
+  tags: dup
+
+- name: Mostrar repositórios de terceiros detectados (id, name, url)
+  ansible.builtin.debug:
+    msg: |
+      Repositórios de terceiros detectados para desabilitar:
+      {% if third_party_repos | length > 0 %}
+      {% for repo in third_party_repos %}
+        - {{ repo.id }} {{ repo.name }} {{ repo.url }}
+      {% endfor %}
+      {% else %}
+        Nenhum repositório de terceiros encontrado.
+      {% endif %}
+  tags: dup
+
+- name: Desabilitar repositórios de terceiros antes do upgrade
+  ansible.builtin.shell: "zypper modifyrepo -d {{ item.id }}"
+  loop: "{{ third_party_repos }}"
+  when: third_party_repos | length > 0
+  ignore_errors: true
+  tags: dup
+
+# Verificar a versão alvo do Leap
+- name: Detectar versão atual do openSUSE Leap
+  ansible.builtin.shell: "grep VERSION_ID /etc/os-release | cut -d'=' -f2 | tr -d '\"'"
+  register: current_leap
+  changed_when: false
+  tags: dup
+
+- name: Mostrar versão atual detectada
+  ansible.builtin.debug:
+    msg: "Versão atual do openSUSE Leap detectada: {{ current_leap.stdout }}"
+  tags: dup
+
+# Atualizar arquivos .repo para a nova versão
+- name: Encontrar arquivos .repo no host remoto
+  ansible.builtin.find:
+    paths: /etc/zypp/repos.d
+    patterns: "*.repo"
+  register: repo_files
+  tags: dup
+
+- name: Atualizar arquivos .repo da versão atual para Leap {{ leap_target }}
+  ansible.builtin.replace:
+    path: "{{ item.path }}"
+    regexp: "{{ current_leap.stdout }}"
+    replace: "{{ leap_target }}"
+  loop: "{{ repo_files.files }}"
+  tags: dup
+
+# Localizar e desabilitar repositórios update herdados
+- name: Localizar todos os repositórios no sistema
+  ansible.builtin.command: "zypper lr -u"
+  register: all_repos
+  changed_when: false
+  tags: dup
+
+- name: Inicializar lista de repositórios de update
+  ansible.builtin.set_fact:
+    update_repos: []
+  changed_when: false
+  tags: dup
+
+- name: Montar lista de repositórios de update (id, name, url)
+  ansible.builtin.set_fact:
+    update_repos: >-
+      {{ update_repos + [ {
+           'id': (parts[0] | default('')) | trim,
+           'name': (parts[2] | default('')) | trim,
+           'url': (parts[-1] | default('')) | trim
+         } ] }}
+  vars:
+    # limpa a linha para o formato "ID|NAME|URL"
+    line_clean: >-
+      {{ item | regex_replace('^\\s*(\\d+)\\s*\\|\\s*([^|]+).*?\\|\\s*(http.*)$', '\\1|\\2|\\3') }}
+    parts: "{{ (line_clean | default('')) | split('|') }}"
+  loop: "{{ all_repos.stdout_lines | default([]) | select('search','update') | list }}"
+  when: parts | length >= 3
+  changed_when: false
+  tags: dup
+
+- name: Mostrar repositórios de update detectados (id, name, url)
+  ansible.builtin.debug:
+    msg: |
+      Repositórios de update detectados para desabilitar:
+      {% if update_repos | length > 0 %}
+      {% for repo in update_repos %}
+        - {{ repo.id }} {{ repo.name }} {{ repo.url }}
+      {% endfor %}
+      {% else %}
+        Nenhum repositório de update herdado encontrado.
+      {% endif %}
+  tags: dup
+
+- name: Desabilitar repositórios de update herdados
+  ansible.builtin.shell: "zypper modifyrepo -d {{ item.id }}"
+  loop: "{{ update_repos }}"
+  when: update_repos | length > 0
+  ignore_errors: true
+  tags: dup
+
+# Execução do zypper dup
+- name: Executar zypper dup para Leap {{ leap_target }}
+  ansible.builtin.shell: >
+    zypper --non-interactive --releasever {{ leap_target }} dup
+    --auto-agree-with-licenses --allow-vendor-change
+  register: dup_result
+  tags: dup
+
+- name: Mostrar resultado do upgrade
+  ansible.builtin.debug:
+    var: dup_result.stdout_lines
+  tags: dup
+
+- name: Salvar resultado do upgrade em um arquivo
+  ansible.builtin.copy:
+    content: "{{ dup_result.stdout }}"
+    dest: "/root/ansible_dup_leap_{{ leap_target }}_result.txt"
+    mode: '0644'
+  tags: dup
+
+# Reboot se o zypper dup foi bem-sucedido
+- name: Reiniciar o sistema após upgrade para aplicar mudanças
+  ansible.builtin.reboot:
+    msg: "Reiniciando o sistema após upgrade para o openSUSE Leap {{ leap_target }}"
+    reboot_timeout: 1800
+  when: dup_result.rc == 0
+  tags: dup

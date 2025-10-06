@@ -1,0 +1,7 @@
+[server]
+opensuse ansible_host=192.168.0.201
+
+[server:vars]
+ansible_user = "{{ ansible_user }}" 
+ansible_password = "{{ ansible_password }}"
+ansible_become_password = "{{ ansible_become_password }}"
